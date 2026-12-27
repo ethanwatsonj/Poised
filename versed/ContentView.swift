@@ -19,25 +19,23 @@ struct ContentView: View {
     private static var hasResumedInterrupted = false
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            if let selected = selectedPresentation {
-                PresentationDetailView(presentation: selected)
-                    .id(selected.id)
-            } else {
-                Color.black
-                    .overlay {
-                        ContentUnavailableView(
-                            "No Presentation Selected",
-                            systemImage: "play.rectangle",
-                            description: Text("Import a video to get started with AI-powered speaking feedback.")
-                        )
-                        .foregroundStyle(.white.opacity(0.5))
-                    }
-            }
+        HStack(spacing: 0) {
+            sidebar
 
-            sidebarOverlay
+            Group {
+                if let selected = selectedPresentation {
+                    PresentationDetailView(presentation: selected)
+                        .id(selected.id)
+                } else {
+                    emptyState
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .padding([.trailing, .bottom], 12)
         }
-        .background(.black)
+        .background(Theme.canvas)
         .fileImporter(
             isPresented: $showingImporter,
             allowedContentTypes: [.movie, .video, .mpeg4Movie, .quickTimeMovie],
@@ -50,38 +48,39 @@ struct ContentView: View {
 
     // MARK: - Sidebar
 
-    private var sidebarOverlay: some View {
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Text("Ready when you are.")
+                .font(.display(40))
+                .foregroundStyle(Theme.ink)
+            Text("Import a video to get feedback on how you speak.")
+                .font(.hg(16))
+                .foregroundStyle(Theme.inkSecondary)
+        }
+        .padding(40)
+    }
+
+    private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 2) {
-                    Text("※")
-                        .font(.hg(14, weight: .semibold))
-                        .foregroundStyle(PrimaryColor.tone500)
-                    Text("well versed")
-                        .font(.hg(14, weight: .semibold))
-                        .foregroundStyle(PrimaryColor.tone500)
-                }
-                Spacer()
-                Button(action: { showingImporter = true }) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .frame(width: 28, height: 28)
-                        .background(.white.opacity(0.06))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .help("Import Video")
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
+            Text("※ well versed")
+                .font(.hg(15, weight: .semibold))
+                .foregroundStyle(Theme.ink)
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 16)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(presentations) { presentation in
                         presentationRow(presentation)
                     }
+
+                    Button(action: { showingImporter = true }) {
+                        Label("Import video", systemImage: "plus")
+                    }
+                    .buttonStyle(PillButtonStyle())
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 12)
                 }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 16)
@@ -102,14 +101,15 @@ struct ContentView: View {
                         renamingPresentation = nil
                     })
                     .font(.hg(14, weight: .regular))
+                    .foregroundStyle(Theme.ink)
                     .textFieldStyle(.plain)
                     .onExitCommand { renamingPresentation = nil }
                 } else {
                     Text(presentation.title)
                         .font(.hg(14, weight: isSelected ? .medium : .regular))
-                        .foregroundStyle(.white.opacity(isSelected ? 0.9 : 0.45))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                        .foregroundStyle(isSelected ? Theme.ink : Theme.inkSecondary)
+                        .lineLimit(1)
+                        .help(presentation.title)
                 }
 
                 Spacer(minLength: 0)
@@ -120,16 +120,13 @@ struct ContentView: View {
                 } else if presentation.status == .failed {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 10))
-                        .foregroundStyle(.red.opacity(0.7))
+                        .foregroundStyle(.red)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(isSelected ? .white.opacity(0.1) : .clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(isSelected ? Theme.panel : .clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .contextMenu {

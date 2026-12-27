@@ -18,37 +18,32 @@ struct PresentationDetailView: View {
     @State private var isPlaying = false
     @State private var timeObserver: Any?
     @State private var videoEnded = false
+    @State private var contentWidth: CGFloat = 0
+    @State private var waveform: [Float] = []
 
     var body: some View {
-        HStack(spacing: 0) {
-            Spacer().frame(width: 220)
-
-            ZStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        if presentation.status == .ready, let analysis = presentation.analysis {
-                            overallFeedbackSection(analysis)
-                        }
-
-                        videoPlayerSection
-
-                        if presentation.status == .ready, let analysis = presentation.analysis {
-                            feedbackContent(analysis)
-                        }
+        ZStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if presentation.status == .ready, let analysis = presentation.analysis {
+                        overallFeedbackSection(analysis)
                     }
-                    .frame(maxWidth: 800)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 24)
-                    .frame(maxWidth: .infinity)
-                }
 
-                if presentation.status != .ready {
-                    statusOverlay
+                    videoAndBreakdown
                 }
+                .frame(maxWidth: 1200)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
+                .padding(.horizontal, 40)
+                .padding(.vertical, 36)
+                .frame(maxWidth: .infinity)
+            }
+
+            if presentation.status != .ready {
+                statusOverlay
             }
         }
-        .background(Color.black)
         .focusable()
+        .focusEffectDisabled()
         .onKeyPress(.space) {
             handleSpacebar()
             return .handled
@@ -62,6 +57,11 @@ struct PresentationDetailView: View {
             isPlaying = false
             videoEnded = false
             loadPlayer()
+
+            waveform = []
+            if let url = presentation.videoURL {
+                waveform = await Waveform.load(from: url, count: TimelineTrack.barCount)
+            }
         }
         .onDisappear {
             player?.pause()
@@ -71,13 +71,35 @@ struct PresentationDetailView: View {
 
     // MARK: - Video
 
+    /// The breakdown sits to the right of the video, or below it when the window is narrow.
+    private var videoAndBreakdown: some View {
+        let layout = contentWidth >= 760
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+
+        return layout {
+            VStack(alignment: .leading, spacing: 20) {
+                videoPlayerSection
+
+                if presentation.status == .ready, let analysis = presentation.analysis {
+                    feedbackContent(analysis)
+                }
+            }
+
+            if presentation.status == .ready, let analysis = presentation.analysis {
+                ScoreBreakdownView(breakdown: ScoreBreakdown(presentation: presentation, analysis: analysis))
+                    .frame(width: contentWidth >= 760 ? 280 : nil)
+            }
+        }
+    }
+
     private var videoPlayerSection: some View {
         Color.clear
             .aspectRatio(16 / 9, contentMode: .fit)
             .frame(maxWidth: .infinity)
             .background {
                 RoundedRectangle(cornerRadius: 16)
-                    .fill(Color.white.opacity(0.04))
+                    .fill(Theme.ink.opacity(0.06))
             }
             .overlay {
                 if let player {
@@ -110,23 +132,25 @@ struct PresentationDetailView: View {
     }
 
     private func overallFeedbackSection(_ analysis: PresentationAnalysis) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let breakdown = ScoreBreakdown(presentation: presentation, analysis: analysis)
+
+        return VStack(alignment: .leading, spacing: 8) {
             Text(presentation.title)
-                .font(.hgHeading1)
-                .foregroundStyle(.white.opacity(0.9))
+                .font(.display(30))
+                .foregroundStyle(Theme.ink)
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(analysis.overallScore)")
-                    .font(.hg(28, weight: .semibold))
-                    .foregroundStyle(PrimaryColor.tone500)
+                Text("\(breakdown.overallScore)")
+                    .font(.display(52))
+                    .foregroundStyle(Theme.ink)
                 Text("/10")
-                    .font(.hg(18, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.3))
+                    .font(.display(24))
+                    .foregroundStyle(Theme.inkMuted)
             }
 
             Text(analysis.summary)
                 .hgBodyStyle()
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(Theme.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,14 +175,18 @@ struct PresentationDetailView: View {
             Button(action: togglePlayback) {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(.callout)
-                    .foregroundStyle(.white)
-                    .frame(width: 16)
+                    .foregroundStyle(Theme.ink)
+                    .frame(width: 36, height: 36)
+                    .background(Theme.accent, in: Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .accessibilityLabel(isPlaying ? "Pause" : "Play")
 
             Text(formatTime(currentTime))
                 .font(.hg(14).monospacedDigit())
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.ink)
                 .frame(width: 36, alignment: .trailing)
 
             TimelineTrack(
@@ -166,12 +194,13 @@ struct PresentationDetailView: View {
                 duration: duration,
                 notes: analysis.feedbackNotes,
                 segments: presentation.segments,
+                waveform: waveform,
                 onSeek: { seekTo($0) }
             )
 
             Text(formatTime(duration))
                 .font(.hg(14).monospacedDigit())
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.ink)
                 .frame(width: 36, alignment: .leading)
         }
     }
@@ -181,16 +210,16 @@ struct PresentationDetailView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(note.title)
                     .hgLabelStyle()
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(Theme.ink)
 
                 Text(note.theme.label)
                     .hgLabelStyle()
-                    .foregroundStyle(PrimaryColor.tone500)
+                    .foregroundStyle(Theme.strong)
             }
 
             Text(note.detail)
                 .hgBodyStyle()
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(Theme.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -284,21 +313,21 @@ struct PresentationDetailView: View {
         VStack(spacing: 16) {
             switch presentation.status {
             case .importing:
-                ProgressView("Importing...").foregroundStyle(.white)
+                ProgressView("Importing...").foregroundStyle(Theme.ink)
             case .transcribing:
-                ProgressView("Transcribing speech...").foregroundStyle(.white)
+                ProgressView("Transcribing speech...").foregroundStyle(Theme.ink)
                 Text("This may take a moment depending on the video length.")
-                    .font(.hg(14)).foregroundStyle(.white.opacity(0.4))
+                    .font(.hg(14)).foregroundStyle(Theme.inkMuted)
             case .analyzing:
-                ProgressView("AI is analyzing your presentation...").foregroundStyle(.white)
+                ProgressView("AI is analyzing your presentation...").foregroundStyle(Theme.ink)
                 Text("Generating feedback and suggestions.")
-                    .font(.hg(14)).foregroundStyle(.white.opacity(0.4))
+                    .font(.hg(14)).foregroundStyle(Theme.inkMuted)
             case .failed:
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 32)).foregroundStyle(.red)
-                Text("Analysis Failed").font(.hg(18, weight: .medium)).foregroundStyle(.white)
+                Text("Analysis Failed").font(.hg(18, weight: .medium)).foregroundStyle(Theme.ink)
                 Text(presentation.errorMessage ?? "There was an error processing this video.")
-                    .font(.hg(14)).foregroundStyle(.white.opacity(0.5))
+                    .font(.hg(14)).foregroundStyle(Theme.inkSecondary)
                     .multilineTextAlignment(.center).textSelection(.enabled).padding(.horizontal)
             case .ready:
                 EmptyView()
@@ -307,7 +336,7 @@ struct PresentationDetailView: View {
         .frame(maxWidth: 800)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
-        .background(Color.black.opacity(0.75))
+        .background(Theme.panel.opacity(0.92))
     }
 }
 
@@ -342,10 +371,13 @@ struct TimelineTrack: View {
     let duration: TimeInterval
     let notes: [FeedbackNote]
     let segments: [TranscriptSegment]
+    /// Loudness from 0 to 1 for each bar; empty until loaded.
+    let waveform: [Float]
     let onSeek: (TimeInterval) -> Void
 
     private let segmentGap: CGFloat = 4
-    private let trackHeight: CGFloat = 22
+    private let trackHeight: CGFloat = 44
+    static let barCount = 110
 
     private var progress: CGFloat {
         guard duration > 0 else { return 0 }
@@ -370,42 +402,45 @@ struct TimelineTrack: View {
                         onSeek(Double(fraction) * duration)
                     }
             )
+            .pointerStyle(.link)
         }
         .frame(height: trackHeight)
     }
 
     private func trackRow(layouts: [ChunkLayout], width: CGFloat) -> some View {
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(.white.opacity(0.08))
-                .frame(width: width, height: trackHeight)
-
             ForEach(layouts) { layout in
-                let active = isActive(layout.chunk)
-
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(layout.chunk.note.theme.color.opacity(active ? 1 : 0.55))
-                    .overlay {
-                        if layout.width >= 44 {
-                            Text(layout.chunk.note.theme.label)
-                                .font(.hg(11, weight: active ? .semibold : .medium))
-                                .foregroundStyle(Color.black.opacity(active ? 0.72 : 0.55))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .padding(.horizontal, 4)
-                        }
-                    }
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Theme.accent.opacity(isActive(layout.chunk) ? 1 : 0.6))
                     .frame(width: layout.width, height: trackHeight)
+                    .help(layout.chunk.note.theme.label)
                     .offset(x: layout.startX)
                     .onTapGesture { onSeek(layout.chunk.startTime) }
             }
+
+            waveformBars
         }
         .frame(width: width, height: trackHeight)
     }
 
+    private var waveformBars: some View {
+        HStack(spacing: 2) {
+            ForEach(0..<Self.barCount, id: \.self) { index in
+                let level = index < waveform.count ? CGFloat(waveform[index]) : 0
+                let played = CGFloat(index) / CGFloat(Self.barCount) < progress
+
+                Capsule()
+                    .fill(played ? Theme.strong : Theme.ink.opacity(0.3))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: max(4, level * (trackHeight - 10)))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
     private func playhead(width: CGFloat) -> some View {
         Rectangle()
-            .fill(.white.opacity(0.85))
+            .fill(Theme.ink)
             .frame(width: 2, height: trackHeight)
             .offset(x: width * progress - 1)
             .allowsHitTesting(false)

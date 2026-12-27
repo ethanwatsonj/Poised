@@ -26,11 +26,14 @@ struct VersedApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .preferredColorScheme(.dark)
-                .tint(PrimaryColor.tone500)
+                .preferredColorScheme(.light)
+                .tint(Theme.strong)
                 .hostGrotesk()
         }
         .modelContainer(sharedModelContainer)
+        #if os(macOS)
+        .windowStyle(.hiddenTitleBar)
+        #endif
     }
 }
 
