@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Handstand editor</title>
+<style>
+  body { margin: 0; background: #E9E9D8; color: #1A1A1A; font: 14px/1.4 "Host Grotesk", system-ui, sans-serif; }
+  main { max-width: 1180px; margin: auto; padding: 20px; display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 16px; }
+  .panel { background: #FFFFF2; border-radius: 12px; padding: 14px; }
+  #stage { width: 100%; height: min(62vh, 640px); display: block; touch-action: none; }
+  #strip { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+  #strip button { padding: 4px; background: #FFFFF2; border: 2px solid transparent; font-size: 12px; }
+  #strip button[aria-pressed=true] { border-color: #61663B; }
+  #strip svg { width: 100%; height: 96px; display: block; }
+  button { font: inherit; color: inherit; border: 0; border-radius: 8px; padding: 7px 12px; background: #E8F48D; cursor: pointer; }
+  button.quiet { background: #E9E9D8; }
+  label { display: grid; grid-template-columns: 92px 1fr 44px; align-items: center; gap: 8px; margin: 6px 0; }
+  input[type=range] { width: 100%; accent-color: #61663B; }
+  [hidden] { display: none !important; }
+  .checks label:not([hidden]) { display: inline-flex; margin-right: 10px; gap: 5px; }
+  .bar { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .bar input { flex: 1; min-width: 160px; }
+  h2 { font: 500 17px Lora, "New York", serif; margin: 14px 0 6px; } h2:first-child { margin-top: 0; }
+  output { text-align: right; font-variant-numeric: tabular-nums; }
+  #picker { grid-column: 1 / -1; display: flex; gap: 8px; } #picker button { display: flex; align-items: center; gap: 10px; background: #FFFFF2; border: 2px solid transparent; }
+  #picker button[aria-pressed=true] { border-color: #61663B; } #picker svg { height: 64px; }
+  .handle { fill: #E8F48D; stroke: #61663B; stroke-width: 1; cursor: grab; } .handle.far { fill: #fff; } .handle.bad { fill: #A63A24; }
+  .sizes { display: flex; align-items: end; gap: 18px; color: #61663B; } p { margin: 6px 0; color: rgb(26 26 26 / .7); }
+</style>
+<main>
+  <div id="picker"></div>
+  <section class="panel">
+    <svg id="stage"></svg>
+    <div class="bar"><button id="play">Pause</button><input id="scrub" type="range" min="0" step="0.01" aria-label="Time"><output id="time"></output></div>
+    <div class="bar"><button id="copy">Copy settings and poses</button><button class="quiet" id="undo">Undo</button><button class="quiet" id="reset">Reset to file</button><span id="msg" role="status"></span></div>
+  </section>
+  <aside class="panel">
+    <h2 id="poseName"></h2>
+    <p>Drag the dots. White dots are the far arm and leg. Red means the limb can't reach.</p>
+    <div id="poseFields"></div>
+    <div class="checks" id="downs">On the floor:<br></div>
+    <h2>Whole animation</h2>
+    <div id="settingFields"></div>
+    <h2>Actual size</h2>
+    <div class="sizes"><svg id="s96" width="96" height="104"></svg><svg id="s48" width="48" height="52"></svg><svg id="s32" width="32" height="35"></svg></div>
+  </aside>
+  <div id="strip"></div>
+</main>
+<script src="../src/renderer/handstand.js"></script>
+<script>
+const H = Handstand, $ = (id) => document.getElementById(id), NAMES = Object.keys(H.VARIATIONS);
+const name = NAMES.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'handstand', V = H.VARIATIONS[name];
+const KEY = 'handstand-editor' + (name === 'handstand' ? '' : '-' + name), PREFIX = name === 'handstand' ? '' : name.toUpperCase() + '_';
+onhashchange = () => location.reload();
+for (const key of NAMES) {
+  const b = $('picker').appendChild(document.createElement('button'));
+  b.setAttribute('aria-pressed', key === name);
+  b.onclick = () => { location.hash = key; };
+  H.play(b.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg')), key);
+  b.append(H.VARIATIONS[key].label);
+}
+const fresh = () => structuredClone({ settings: V.settings, poses: V.poses });
+// Unsaved tweaks survive a refresh, but are dropped once handstand.js itself changes.
+const source = JSON.stringify(fresh());
+let doc = fresh();
+try { const s = JSON.parse(localStorage[KEY]); if (s.source === source) doc = s.doc; } catch {}
+let sel = doc.poses.findIndex((p) => p.name === V.still), playing = true, t = 0, elapsed = 0, last, track, history = [];
+
+const drawStage = H.figure($('stage'), V.view), small = ['s96', 's48', 's32'].map((id) => H.figure($(id), V.view));
+const layer = $('stage').appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'g'));
+const HANDLES = ['push', 'kick', 'farHand', 'hand', 'hip', 'shoulder', 'head'];
+const dots = Object.fromEntries(HANDLES.map((name) => {
+  const c = layer.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'circle'));
+  c.setAttribute('r', 3.4); c.setAttribute('class', 'handle' + (['push', 'farHand'].includes(name) ? ' far' : ''));
+  c.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'title')).textContent = name;
+  c.onpointerdown = (e) => { remember(); c.setPointerCapture(e.pointerId); c.onpointermove = (m) => drag(name, m); };
+  c.onpointerup = c.onpointercancel = () => { c.onpointermove = null; };
+  return [name, c];
+}));
+
+const deg = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+const near = (a, ref) => a + 360 * Math.round((ref - a) / 360);
+function drag(name, e) {
+  const m = $('stage').getScreenCTM().inverse(), q = new DOMPoint(e.clientX, e.clientY).matrixTransform(m);
+  const p = doc.poses[sel], at = [Math.round(q.x), Math.round(q.y)], s = H.solve(p);
+  if (name === 'shoulder') p.torso = Math.round(near(deg(p.hip, at) + 90, p.torso));
+  else if (name === 'head') p.neck = Math.round(near(deg(s.shoulder, at) + 90 - p.torso, p.neck));
+  else {
+    if (name === 'farHand' && !p.farHand && p.down.includes('hand')) p.down.push('farHand');
+    p[name] = at;
+  }
+  changed();
+}
+function remember() { history.push(JSON.stringify(doc)); if (history.length > 100) history.shift(); }
+function changed() {
+  try { localStorage[KEY] = JSON.stringify({ source, doc }); } catch {}
+  track = H.buildTrack({ ...V, ...doc });
+  $('scrub').max = track.duration;
+  if (!playing) t = track.ts[sel];
+  strip(); fields(); render();
+}
+function render() {
+  const solved = H.solve(playing || t !== track.ts[sel] ? track.sample(t) : doc.poses[sel]);
+  drawStage(solved, doc.settings);
+  small.forEach((draw) => draw(solved, doc.settings, playing ? track.fade(elapsed) : 1));
+  $('scrub').value = t; $('time').textContent = t.toFixed(2) + 's'; $('play').textContent = playing ? 'Pause' : 'Play';
+  layer.style.display = !playing && t === track.ts[sel] ? '' : 'none';
+  const s = H.solve(doc.poses[sel]), p = doc.poses[sel];
+  const pos = { hip: p.hip, shoulder: s.shoulder, head: s.head, hand: p.hand, farHand: p.farHand ?? [p.hand[0] + H.BODY.farArm[0], p.hand[1] + H.BODY.farArm[1]], kick: p.kick, push: p.push };
+  const miss = { hand: s.arm.miss, farHand: s.farArm.miss, kick: s.kick.miss, push: s.push.miss };
+  for (const name of HANDLES) {
+    dots[name].setAttribute('cx', pos[name][0]); dots[name].setAttribute('cy', pos[name][1]);
+    dots[name].classList.toggle('bad', miss[name] > 1.5);
+  }
+}
+let thumbs = [];
+function strip() {
+  if (thumbs.length !== doc.poses.length) {
+    $('strip').replaceChildren();
+    thumbs = doc.poses.map((p, i) => {
+      const b = $('strip').appendChild(document.createElement('button'));
+      b.onclick = () => select(i);
+      const draw = H.figure(b.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg')), V.view);
+      return { b, draw, label: b.appendChild(document.createElement('span')) };
+    });
+  }
+  thumbs.forEach(({ b, draw, label }, i) => {
+    draw(H.solve(doc.poses[i]), doc.settings);
+    label.textContent = `${doc.poses[i].name} ${track.ts[i].toFixed(2)}s`;
+    b.setAttribute('aria-pressed', i === sel);
+  });
+}
+function select(i) { sel = i; playing = false; t = track.ts[i]; strip(); fields(); render(); }
+
+const inputs = [];
+function slider(parent, name, label, min, max, step, target) {
+  const row = parent.appendChild(document.createElement('label'));
+  row.append(label);
+  const input = Object.assign(document.createElement('input'), { type: 'range', min, max, step });
+  const out = document.createElement('output');
+  row.append(input, out);
+  input.onpointerdown = input.onkeydown = remember;
+  input.oninput = () => {
+    let v = +input.value;
+    if (name === 't') { // keep poses in order
+      const [a, b] = [doc.poses[sel - 1], doc.poses[sel + 1]];
+      v = sel === 0 ? 0 : Math.min(Math.max(v, a.t + 0.05), b ? b.t - 0.05 : Infinity);
+      v = Math.round(v * 100) / 100;
+    }
+    target()[name] = v; changed();
+  };
+  inputs.push(() => { const v = target()[name]; input.value = v; out.textContent = v; });
+}
+const pose = () => doc.poses[sel], settings = () => doc.settings;
+for (const a of [['t', 'Time', 0, 8, 0.01], ['torso', 'Torso', -30, 210, 1], ['neck', 'Neck', -70, 60, 1], ['wrist', 'Wrist', -90, 60, 1], ['kickToe', 'Near toe', -20, 80, 1], ['pushToe', 'Far toe', -20, 80, 1]]) slider($('poseFields'), ...a, pose);
+for (const a of [['speed', 'Speed', 0.25, 3, 0.05], ['hold', 'Hold', 0.1, 4, 0.05], ['line', 'Outline', 0.5, 9, 0.1], ['detail', 'Muscle lines', 0, 4, 0.1], ['fade', 'Loop fade', 0, 1, 0.05]]) if (a[0] in V.settings) slider($('settingFields'), ...a, settings);
+for (const [name, label] of [['hand', 'hands'], ['farHand', 'far hand'], ['kick', 'near foot'], ['push', 'far foot']]) {
+  const row = $('downs').appendChild(document.createElement('label'));
+  const box = row.appendChild(Object.assign(document.createElement('input'), { type: 'checkbox' }));
+  row.append(label);
+  box.onchange = () => { remember(); pose().down = pose().down.filter((x) => x !== name).concat(box.checked ? name : []); changed(); };
+  // The far hand only has its own setting once it moves on its own.
+  inputs.push(() => { box.checked = pose().down.includes(name); row.hidden = name === 'farHand' && !pose().farHand; });
+}
+function fields() { $('poseName').textContent = 'Pose: ' + pose().name; inputs.forEach((f) => f()); }
+
+$('play').onclick = () => { playing = !playing; elapsed = t; if (!playing) { const i = track.ts.findLastIndex((x) => x <= t); select(i); } render(); };
+$('scrub').oninput = (e) => { playing = false; t = +e.target.value; render(); };
+$('undo').onclick = () => { if (history.length) { doc = JSON.parse(history.pop()); changed(); } };
+$('reset').onclick = () => { remember(); doc = fresh(); changed(); };
+$('copy').onclick = async () => {
+  const js = (v) => JSON.stringify(v).replace(/"(\w+)":/g, ' $1: ').replace(/,/g, ', ').replace(/ {2,}/g, ' ').replace(/}$/, ' }').replaceAll('"', "'");
+  const text = `  const ${PREFIX}SETTINGS = ${js(doc.settings)};\n\n  const ${PREFIX}POSES = [\n${doc.poses.map((p) => '    ' + js(p) + ',').join('\n')}\n  ];\n`;
+  try { await navigator.clipboard.writeText(text); $('msg').textContent = 'Copied. Paste over ' + PREFIX + 'SETTINGS and ' + PREFIX + 'POSES in src/renderer/handstand.js.'; }
+  catch { console.log(text); $('msg').textContent = 'Copy was blocked. The text is in the console.'; }
+};
+changed();
+requestAnimationFrame(function tick(now) {
+  if (playing) { elapsed += (now - (last ?? now)) / 1000 * doc.settings.speed; t = track.wrap(elapsed); render(); }
+  last = now; requestAnimationFrame(tick);
+});
+</script>
+</html>
