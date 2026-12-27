@@ -78,6 +78,7 @@ button { border: 0; padding: 0; background: none; color: inherit; font: inherit;
 .video .hint { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: rgb(255 255 255 / 0.4); pointer-events: none; }
 .video .hint svg { width: 56px; height: 56px; fill: rgb(255 255 255 / 0.7); }
 .video .notice { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: #000; color: rgb(255 255 255 / 0.8); text-align: center; }
+.handstand { width: 104px; height: 112px; --handstand-fill: #000; }
 
 /* The error screen covers the video, so its own message would show through. */
 .failed .notice { visibility: hidden; }

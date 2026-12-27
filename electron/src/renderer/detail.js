@@ -1,4 +1,5 @@
 import { el, icon } from './dom.js';
+import './handstand.js';
 import { formatDeduction, noteFault, scoreBreakdown, topScore } from './score.js';
 import { Timeline, themeLabel } from './timeline.js';
 
@@ -54,17 +55,26 @@ export class Detail {
       return;
     }
     this.triedConversion = true;
-    this.notice.replaceChildren(el('div', { className: 'spinner' }), 'Preparing video for playback...');
+    const figure = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    figure.setAttribute('class', 'handstand');
+    figure.setAttribute('aria-hidden', 'true');
+    this.notice.replaceChildren(figure, 'Preparing video for playback...');
     this.notice.hidden = false;
+    Handstand.play(figure);
     const converted = await window.versed.convert(this.id);
     if (converted) {
       this.video.src = `app://well-versed/video/${this.id}?converted`;
-      this.notice.hidden = true;
+      this.hideNotice();
     } else if (hasSound) {
-      this.notice.hidden = true;
+      this.hideNotice();
     } else {
       this.playConvertedCopy();
     }
+  }
+
+  hideNotice() {
+    this.notice.hidden = true;
+    this.notice.replaceChildren(); // Removing the figure stops its animation.
   }
 
   /** Shows whatever is known so far. Called again each time another result arrives. */
