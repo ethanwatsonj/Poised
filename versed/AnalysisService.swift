@@ -56,6 +56,14 @@ enum NoteType: String {
     case improvement
 }
 
+// MARK: - Transcribed Word
+
+nonisolated struct TranscribedWord: Sendable {
+    var substring: String
+    var timestamp: TimeInterval
+    var duration: TimeInterval
+}
+
 // MARK: - Analysis Service
 
 actor AnalysisService {
@@ -71,43 +79,77 @@ actor AnalysisService {
 
     // MARK: Transcription
 
-    func transcribe(videoURL: URL) async throws -> (String, [TranscriptSegment], [SFTranscriptionSegment]) {
-        let authorized = await requestSpeechAuthorization()
-        guard authorized else {
-            throw AnalysisError.speechNotAuthorized
-        }
-
-        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
+    func transcribe(videoURL: URL) async throws -> (String, [TranscriptSegment], [TranscribedWord]) {
+        guard SpeechTranscriber.isAvailable else {
             throw AnalysisError.speechNotAvailable
         }
-
-        let request = SFSpeechURLRecognitionRequest(url: videoURL)
-        request.shouldReportPartialResults = false
-        request.requiresOnDeviceRecognition = false
-
-        let transcription: SFTranscription = try await withCheckedThrowingContinuation { continuation in
-            var hasResumed = false
-            recognizer.recognitionTask(with: request) { result, error in
-                guard !hasResumed else { return }
-                if let error {
-                    hasResumed = true
-                    continuation.resume(throwing: error)
-                    return
-                }
-                guard let result else { return }
-                if result.isFinal {
-                    hasResumed = true
-                    continuation.resume(returning: result.bestTranscription)
-                }
-            }
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) else {
+            throw AnalysisError.languageNotSupported
         }
 
-        let segments = buildSegments(from: transcription)
-        return (transcription.formattedString, segments, Array(transcription.segments))
+        let transcriber = SpeechTranscriber(
+            locale: locale,
+            transcriptionOptions: [],
+            reportingOptions: [],
+            attributeOptions: [.audioTimeRange]
+        )
+
+        // Downloads the on-device speech model the first time a language is used.
+        if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            try await installation.downloadAndInstall()
+        }
+
+        let audioURL = try await extractAudio(from: videoURL)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        async let transcribedWords = collectWords(from: transcriber)
+
+        if let lastSample = try await analyzer.analyzeSequence(from: AVAudioFile(forReading: audioURL)) {
+            try await analyzer.finalizeAndFinish(through: lastSample)
+        } else {
+            await analyzer.cancelAndFinishNow()
+        }
+
+        let words = try await transcribedWords
+        let transcript = words.map(\.substring).joined(separator: " ")
+        return (transcript, buildSegments(from: words), words)
     }
 
-    private func buildSegments(from transcription: SFTranscription) -> [TranscriptSegment] {
-        let wordSegments = transcription.segments
+    private func collectWords(from transcriber: SpeechTranscriber) async throws -> [TranscribedWord] {
+        var words: [TranscribedWord] = []
+        for try await result in transcriber.results {
+            for run in result.text.runs {
+                guard let range = run.audioTimeRange else { continue }
+                let text = String(result.text[run.range].characters)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                words.append(TranscribedWord(
+                    substring: text,
+                    timestamp: range.start.seconds,
+                    duration: range.duration.seconds
+                ))
+            }
+        }
+        return words
+    }
+
+    /// Exports the video's audio to a temporary file, since the analyzer reads audio files only.
+    private func extractAudio(from videoURL: URL) async throws -> URL {
+        let asset = AVURLAsset(url: videoURL)
+        guard try await !asset.loadTracks(withMediaType: .audio).isEmpty else {
+            throw AnalysisError.noAudio
+        }
+        guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            throw AnalysisError.noAudio
+        }
+        let audioURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(UUID().uuidString).m4a")
+        try await export.export(to: audioURL, as: .m4a)
+        return audioURL
+    }
+
+    private func buildSegments(from wordSegments: [TranscribedWord]) -> [TranscriptSegment] {
         guard !wordSegments.isEmpty else { return [] }
 
         var chunks: [TranscriptSegment] = []
@@ -147,17 +189,9 @@ actor AnalysisService {
         return chunks
     }
 
-    private func requestSpeechAuthorization() async -> Bool {
-        await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { status in
-                continuation.resume(returning: status == .authorized)
-            }
-        }
-    }
-
     // MARK: Speech Metrics (transcript-derived)
 
-    func computeSpeechMetrics(wordSegments: [SFTranscriptionSegment], segments: [TranscriptSegment]) -> SpeechMetrics {
+    func computeSpeechMetrics(wordSegments: [TranscribedWord], segments: [TranscriptSegment]) -> SpeechMetrics {
         let totalWords = Double(wordSegments.count)
         let totalDuration: Double
         if let first = wordSegments.first, let last = wordSegments.last {
@@ -469,16 +503,19 @@ actor AnalysisService {
 }
 
 enum AnalysisError: LocalizedError {
-    case speechNotAuthorized
     case speechNotAvailable
+    case languageNotSupported
+    case noAudio
     case modelNotAvailable
 
     var errorDescription: String? {
         switch self {
-        case .speechNotAuthorized:
-            return "Speech recognition is not authorized. Please enable it in System Settings."
         case .speechNotAvailable:
             return "Speech recognition is not available on this device."
+        case .languageNotSupported:
+            return "Speech recognition does not support your current language."
+        case .noAudio:
+            return "This video has no audio to transcribe."
         case .modelNotAvailable:
             return "Apple Intelligence is not available. Please enable it in System Settings."
         }

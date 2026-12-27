@@ -8,7 +8,6 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
-import Speech
 
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
@@ -17,6 +16,7 @@ struct ContentView: View {
     @State private var selectedPresentation: Presentation?
     @State private var renamingPresentation: Presentation?
     @State private var renameText = ""
+    private static var hasResumedInterrupted = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -45,6 +45,7 @@ struct ContentView: View {
         ) { result in
             handleImport(result)
         }
+        .task { await resumeInterruptedPresentations() }
     }
 
     // MARK: - Sidebar
@@ -56,7 +57,7 @@ struct ContentView: View {
                     Text("※")
                         .font(.hg(14, weight: .semibold))
                         .foregroundStyle(PrimaryColor.tone500)
-                    Text("versed")
+                    Text("well versed")
                         .font(.hg(14, weight: .semibold))
                         .foregroundStyle(PrimaryColor.tone500)
                 }
@@ -170,6 +171,19 @@ struct ContentView: View {
         Task { await processPresentation(presentation) }
     }
 
+    /// Restarts work left unfinished when the app last quit, once per launch.
+    private func resumeInterruptedPresentations() async {
+        guard !Self.hasResumedInterrupted else { return }
+        Self.hasResumedInterrupted = true
+
+        let interrupted = presentations.filter {
+            $0.status == .importing || $0.status == .transcribing || $0.status == .analyzing
+        }
+        for presentation in interrupted {
+            await processPresentation(presentation)
+        }
+    }
+
     private func processPresentation(_ presentation: Presentation) async {
         guard let videoURL = presentation.videoURL else {
             presentation.errorMessage = "Could not resolve video file location."
@@ -178,7 +192,7 @@ struct ContentView: View {
         }
 
         presentation.status = .transcribing
-        var wordSegments: [Any] = []
+        let wordSegments: [TranscribedWord]
         do {
             let (transcript, segments, rawWords) = try await AnalysisService.shared.transcribe(videoURL: videoURL)
             presentation.transcript = transcript
@@ -202,13 +216,10 @@ struct ContentView: View {
 
         presentation.status = .analyzing
 
-        if let rawWordSegments = wordSegments as? [SFTranscriptionSegment] {
-            let speechMetrics = await AnalysisService.shared.computeSpeechMetrics(
-                wordSegments: rawWordSegments,
-                segments: presentation.segments
-            )
-            presentation.speechMetrics = speechMetrics
-        }
+        presentation.speechMetrics = await AnalysisService.shared.computeSpeechMetrics(
+            wordSegments: wordSegments,
+            segments: presentation.segments
+        )
 
         var visualMetrics: VisualMetrics?
         do {
