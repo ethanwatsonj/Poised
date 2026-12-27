@@ -158,7 +158,6 @@ struct VisualMetrics: Codable {
 // MARK: - Analysis Types
 
 struct PresentationAnalysis: Codable {
-    var overallScore: Int
     var summary: String
     var feedbackNotes: [FeedbackNote]
 }
@@ -170,6 +169,8 @@ struct FeedbackNote: Codable, Identifiable {
     var title: String
     var detail: String
     var type: FeedbackType
+    /// How big a fault it is: small, medium or large.
+    var severity: String
 
     enum FeedbackType: String, Codable {
         case strength

@@ -37,9 +37,9 @@ function createWindow() {
     ...(isFirst ? { x, y } : {}),
     minWidth: 560,
     minHeight: 420,
-    title: 'Well Versed',
+    title: 'Poised',
     titleBarStyle: 'hidden',
-    trafficLightPosition: { x: 9, y: 9 },
+    trafficLightPosition: { x: 19, y: 19 },
     backgroundColor: '#E9E9D8',
     show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
@@ -153,7 +153,8 @@ function handleInterface() {
 
 // MARK: Launch
 
-if (process.env.VERSED_DATA) app.setPath('userData', process.env.VERSED_DATA);
+// The app used to be called Well Versed. Its folder keeps that name so saved videos are still found.
+app.setPath('userData', process.env.VERSED_DATA || path.join(app.getPath('appData'), 'Well Versed'));
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();

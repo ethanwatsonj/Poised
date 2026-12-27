@@ -51,9 +51,15 @@ function renameRow({ id, title }) {
   return el('div', { className: `row${id === selectedId ? ' selected' : ''}` }, input);
 }
 
+let shownRows = '';
+
 function showSidebar() {
   // Leave the text field alone while a name is being typed.
   if (renamingId && rows.querySelector('input')) return;
+  // Results arrive many times a second; rebuilding rows each time would interrupt clicks.
+  const signature = JSON.stringify([selectedId, renamingId, presentations.map(({ id, title, status }) => [id, title, status])]);
+  if (signature === shownRows) return;
+  shownRows = signature;
   rows.replaceChildren(...presentations.map(row));
   const input = rows.querySelector('input');
   input?.focus();
@@ -69,7 +75,7 @@ function showSheet(startTime) {
     detail = null;
     selectedId = null;
     sheet.replaceChildren(el('div', { className: 'empty' },
-      el('h1', {}, 'Ready when you are.'),
+      el('h1', {}, 'The floor is yours.'),
       el('p', {}, 'Import a video to get feedback on how you speak.')));
   } else if (detail?.id === selectedId) {
     detail.update(selected);

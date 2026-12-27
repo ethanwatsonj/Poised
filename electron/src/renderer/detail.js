@@ -1,5 +1,5 @@
 import { el, icon } from './dom.js';
-import { scoreBreakdown } from './score.js';
+import { formatDeduction, noteFault, scoreBreakdown, topScore } from './score.js';
 import { Timeline, themeLabel } from './timeline.js';
 
 const formatTime = (time) => Number.isFinite(time)
@@ -34,13 +34,15 @@ export class Detail {
     this.video.addEventListener('loadedmetadata', () => {
       if (startTime) this.video.currentTime = startTime;
       startTime = 0;
-      this.timeline?.setDuration(this.video.duration);
+      this.timeline.setDuration(this.video.duration);
       refresh();
       // Some formats, such as ProRes, load without an error but only play their sound.
       if (this.video.videoWidth === 0 && !this.triedConversion) this.playConvertedCopy({ hasSound: true });
     });
     this.video.addEventListener('error', () => this.playConvertedCopy());
 
+    this.buildOverall();
+    this.buildControls();
     this.update(presentation);
   }
 
@@ -65,78 +67,103 @@ export class Detail {
     }
   }
 
+  /** Shows whatever is known so far. Called again each time another result arrives. */
   update(presentation) {
     const signature = JSON.stringify(presentation);
     if (signature === this.signature) return;
     this.signature = signature;
 
-    const isReady = presentation.status === 'ready' && Boolean(presentation.analysis);
-    const wasReady = Boolean(this.presentation) && this.isReady;
-    this.presentation = presentation;
-    this.isReady = isReady;
-
-    this.overall.hidden = this.feedback.hidden = this.breakdown.hidden = !isReady;
-    this.status.hidden = presentation.status === 'ready';
-    this.element.classList.toggle('busy', !isReady);
-    if (isReady) {
-      const score = scoreBreakdown(presentation);
+    this.presentation = { ...presentation, ...presentation.preview };
+    this.failed = presentation.status === 'failed';
+    this.overall.hidden = this.feedback.hidden = this.breakdown.hidden = this.failed;
+    this.status.hidden = !this.failed;
+    this.element.classList.toggle('failed', this.failed);
+    this.element.classList.toggle('busy', !this.failed && presentation.status !== 'ready');
+    if (this.failed) {
+      this.showFailure();
+    } else {
+      const score = scoreBreakdown(this.presentation);
       this.showOverall(score);
       this.showBreakdown(score);
-      if (!wasReady) this.buildControls();
-    } else {
-      this.showStatus();
+      this.timeline.setNotes(this.presentation.analysis?.feedbackNotes ?? [], this.presentation.segments);
     }
     this.showPlayback();
   }
 
-  showOverall({ overall }) {
-    const { title, analysis } = this.presentation;
-    this.overall.replaceChildren(
-      el('h1', {}, title),
-      el('p', { className: 'score' }, String(overall), el('small', {}, '/10')),
-      el('p', { className: 'summary' }, analysis.summary));
+  buildOverall() {
+    this.title = el('h1');
+    this.score = el('span');
+    this.progress = el('span');
+    this.progressRow = el('div', { className: 'progress', role: 'status' },
+      el('div', { className: 'spinner small' }), this.progress);
+    this.summary = el('p', { className: 'summary' });
+    this.overall.append(
+      this.title,
+      el('div', { className: 'score' }, this.score, el('small', {}, `/${topScore.toFixed(1)}`), this.progressRow),
+      this.summary);
   }
 
-  showBreakdown({ factors }) {
+  showOverall({ overall }) {
+    const { title, status, transcript, analysis } = this.presentation;
+    this.title.textContent = title;
+    this.score.textContent = overall?.toFixed(1) ?? '–';
+    this.score.className = overall === null ? 'pending' : '';
+    this.progressRow.hidden = status === 'ready';
+    const progress = this.progressMessage();
+    if (this.progress.textContent !== progress) this.progress.textContent = progress;
+    // Until the summary is written, its place shows the latest words heard.
+    this.summary.classList.toggle('heard', !analysis);
+    this.summary.textContent = analysis?.summary ?? transcript;
+    this.summary.scrollTop = analysis ? 0 : this.summary.scrollHeight;
+  }
+
+  progressMessage() {
+    const { status, analysis, visualMetrics, preview } = this.presentation;
+    if (status === 'importing') return 'Getting ready...';
+    if (status === 'transcribing') return 'Transcribing speech...';
+    if (!analysis && (!visualMetrics || preview?.visualMetrics)) return 'Checking eye contact and posture...';
+    return 'Writing your feedback...';
+  }
+
+  showBreakdown({ overall, factors }) {
+    const line = (className, name, value) => el('div', { className }, name, el('span', {}, value));
     this.breakdown.replaceChildren(
       el('h2', {}, 'Score breakdown'),
-      ...factors.map(({ name, measurement, target, score, share }) => el('div', { className: 'factor' },
-        el('div', { className: 'name' }, name, el('span', {}, score === null ? '–' : score.toFixed(1))),
-        el('div', { className: 'measured' }, el('span', {}, measurement),
-          el('span', {}, score === null ? 'Not counted' : `${Math.round(share * 100)}% of score`)),
-        el('div', { className: 'bar' }, el('i', { style: { width: `${(score ?? 0) * 10}%` } })),
-        el('p', {}, target))),
-      el('p', {}, "The overall score is the weighted average of these, rounded to the nearest whole number. Anything that couldn't be measured is left out."));
+      line('total', 'Top score', topScore.toFixed(1)),
+      ...factors.map(({ name, measurement, target, size, deduction, notes = [], pending }) =>
+        el('div', { className: `factor${pending ? ' pending' : ''}${deduction ? ' faulted' : ''}` },
+          line('name', name, deduction === null ? '–' : formatDeduction(deduction)),
+          el('div', { className: 'measured' },
+            el('span', {}, pending ? 'Not judged yet' : measurement),
+            el('span', {}, pending ? '' : size)),
+          ...notes.map((note) => this.noteFaultRow(note)),
+          el('p', {}, target))),
+      line('total final', 'Final score', overall === null ? '–' : overall.toFixed(1)),
+      el('p', {}, 'A wobble costs 0.1, a step 0.3, a stumble 0.5 and a fall 1.0. Anything that couldn’t be measured costs nothing.'));
+  }
+
+  /** One fault from the AI's notes. Clicking it goes to where it happened. */
+  noteFaultRow({ note, fault }) {
+    const start = this.presentation.segments.find(({ index }) => index === note.segmentIndex)?.startTime ?? 0;
+    return el('button', { type: 'button', className: 'fault', title: fault.label, onclick: () => this.seek(start) },
+      el('time', {}, formatTime(start)), el('span', {}, note.title), el('b', {}, formatDeduction(fault.tenths)));
   }
 
   buildControls() {
-    const { segments, analysis } = this.presentation;
     this.playButton = el('button', { type: 'button', className: 'play', onclick: () => this.toggle() });
     this.elapsed = el('time');
     this.total = el('time');
-    this.timeline = new Timeline({
-      id: this.id, segments, notes: analysis.feedbackNotes, onSeek: (time) => this.seek(time),
-    });
-    this.timeline.setDuration(this.video.duration || 1);
+    this.timeline = new Timeline({ id: this.id, onSeek: (time) => this.seek(time) });
     this.tip = el('div');
     this.shownNote = null;
-    this.feedback.replaceChildren(
+    this.feedback.append(
       el('div', { className: 'controls' }, this.playButton, this.elapsed, this.timeline.element, this.total),
       this.tip);
   }
 
-  showStatus() {
-    const { status, errorMessage } = this.presentation;
-    const working = (message, detail) => [
-      el('div', { className: 'spinner' }), el('p', { className: 'working' }, message), detail && el('p', {}, detail)];
-    const content = {
-      importing: () => working('Importing...'),
-      transcribing: () => working('Transcribing speech...', 'This may take a moment depending on the video length.'),
-      analyzing: () => working('AI is analyzing your presentation...', 'Generating feedback and suggestions.'),
-      failed: () => [icon('warning', 'warning'), el('strong', {}, 'Analysis Failed'),
-        el('p', { className: 'error' }, errorMessage ?? 'There was an error processing this video.')],
-    }[status];
-    this.status.replaceChildren(...(content?.() ?? []).filter(Boolean));
+  showFailure() {
+    this.status.replaceChildren(icon('warning', 'warning'), el('strong', {}, 'Analysis Failed'),
+      el('p', { className: 'error' }, this.presentation.errorMessage ?? 'There was an error processing this video.'));
   }
 
   // MARK: Playback
@@ -161,9 +188,9 @@ export class Detail {
   showPlayback() {
     const { paused } = this.video;
     if (this.ended) this.hint.replaceChildren(icon('replay'), 'Press Space to replay');
-    else if (paused && this.isReady) this.hint.replaceChildren(icon('playCircle'));
+    else if (paused && !this.failed) this.hint.replaceChildren(icon('playCircle'));
     else this.hint.replaceChildren();
-    if (!this.isReady) return;
+    if (this.failed) return;
     this.playButton.replaceChildren(icon(paused ? 'play' : 'pause'));
     this.playButton.ariaLabel = paused ? 'Play' : 'Pause';
     this.total.textContent = formatTime(this.video.duration || 1);
@@ -171,18 +198,20 @@ export class Detail {
   }
 
   showTime() {
-    if (!this.isReady) return;
+    if (this.failed) return;
     const time = this.video.currentTime;
     this.elapsed.textContent = formatTime(time);
     this.timeline.setTime(time);
 
     const { segments, analysis } = this.presentation;
     const segment = segments.find(({ startTime, endTime }) => time >= startTime && time < endTime);
-    const note = segment ? analysis.feedbackNotes.find(({ segmentIndex }) => segmentIndex === segment.index) ?? null : null;
+    const note = segment ? analysis?.feedbackNotes.find(({ segmentIndex }) => segmentIndex === segment.index) ?? null : null;
     if (note === this.shownNote || note?.id === this.shownNote?.id) return;
     this.shownNote = note;
+    const fault = note && noteFault(note);
     this.tip.replaceChildren(...(note ? [el('div', { className: 'tip' },
-      el('h2', {}, note.title, el('span', {}, themeLabel(note.category))),
+      el('h2', {}, note.title, el('span', {}, themeLabel(note.category)),
+        fault ? el('b', {}, formatDeduction(fault.tenths)) : null),
       el('p', {}, note.detail))] : []));
   }
 

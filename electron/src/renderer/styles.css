@@ -1,4 +1,5 @@
 @font-face { font-family: "Host Grotesk"; src: url("fonts/HostGrotesk-Variable.ttf"); font-weight: 300 800; }
+@font-face { font-family: "Lora"; src: url("fonts/Lora-Variable.ttf"); font-weight: 400 700; }
 @font-face { font-family: "New York"; src: url("/system-font/new-york.ttf"); font-weight: 400 1000; }
 
 :root {
@@ -10,9 +11,9 @@
   --accent: #E8F48D;
   /* Dark olive for marks and numbers, where lime is too light to read on cream. */
   --strong: #61663B;
+  --deduction: #A63A24;
   --sans: "Host Grotesk", system-ui, sans-serif;
-  /* Instrument Serif is used if it is installed or added; New York is the macOS serif. */
-  --display: "Instrument Serif", "New York", serif;
+  --display: "Lora", "New York", serif;
 }
 
 * { box-sizing: border-box; margin: 0; }
@@ -32,7 +33,7 @@ button { border: 0; padding: 0; background: none; color: inherit; font: inherit;
 
 /* Sidebar */
 .sidebar { width: 220px; flex: none; display: flex; flex-direction: column; min-height: 0; }
-.wordmark { padding: 14px 20px 16px; font-size: 15px; font-weight: 600; }
+.wordmark { padding: 14px 20px 16px; font-family: var(--display); font-size: 15px; font-weight: 600; }
 .files { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 16px; }
 #rows { display: flex; flex-direction: column; gap: 2px; }
 .row { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 99px; color: var(--ink-secondary); }
@@ -54,9 +55,15 @@ button { border: 0; padding: 0; background: none; color: inherit; font: inherit;
 .detail { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; container-type: inline-size; }
 .overall { display: flex; flex-direction: column; gap: 8px; }
 .overall h1 { font: 400 30px/1.2 var(--display); }
-.score { display: flex; align-items: baseline; gap: 6px; font: 400 52px/1.2 var(--display); }
-.score small { font-size: 24px; color: var(--ink-muted); }
+.score { display: flex; align-items: baseline; gap: 3px; font: 400 22px/1.2 var(--display); }
+.score small { font-size: 16px; color: var(--ink-muted); }
 .overall .summary, .tip p { font-size: 18px; line-height: 1.6; color: var(--ink-secondary); }
+
+.score .pending { color: var(--ink-muted); }
+.progress { display: flex; align-items: center; gap: 8px; margin-left: 12px; font: 400 14px/1.26 var(--sans); color: var(--ink-secondary); }
+/* Two lines are held while working, so the video below stays put. */
+.busy .summary { min-height: 3.2em; }
+.summary.heard { max-height: 3.2em; overflow: hidden; color: var(--ink-muted); }
 
 .columns { display: flex; flex-direction: column; gap: 20px; }
 @container (min-width: 760px) {
@@ -72,17 +79,17 @@ button { border: 0; padding: 0; background: none; color: inherit; font: inherit;
 .video .hint svg { width: 56px; height: 56px; fill: rgb(255 255 255 / 0.7); }
 .video .notice { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: #000; color: rgb(255 255 255 / 0.8); text-align: center; }
 
-/* The progress screen covers the video, so its own message would show through. */
-.busy .notice { visibility: hidden; }
+/* The error screen covers the video, so its own message would show through. */
+.failed .notice { visibility: hidden; }
 
 .controls { display: flex; align-items: center; gap: 12px; }
-.controls .play { width: 36px; height: 36px; flex: none; display: grid; place-content: center; border-radius: 50%; background: var(--accent); }
-.controls .play svg { width: 13px; height: 13px; fill: var(--ink); }
+.controls .play { width: 36px; height: 36px; flex: none; display: grid; place-content: center; border-radius: 8px; }
+.controls .play svg { width: 16px; height: 16px; fill: var(--ink); }
 .controls time { width: 36px; flex: none; font-variant-numeric: tabular-nums; }
 .controls time:first-of-type { text-align: right; }
 
 .timeline { position: relative; flex: 1; min-width: 0; height: 44px; cursor: pointer; touch-action: none; }
-.timeline .patch { position: absolute; inset-block: 0; border-radius: 10px; background: var(--accent); opacity: 0.6; }
+.timeline .patch { position: absolute; inset-block: 0; border-radius: 10px; background: var(--accent); opacity: 0.6; animation: fade-in 0.4s ease-out; }
 .timeline .patch.active { opacity: 1; }
 .timeline .bars { position: absolute; inset: 0; display: flex; align-items: center; gap: 2px; pointer-events: none; }
 .timeline .bars i { flex: 1; min-width: 0; border-radius: 99px; background: rgb(26 26 26 / 0.3); }
@@ -93,6 +100,7 @@ button { border: 0; padding: 0; background: none; color: inherit; font: inherit;
 .tip { padding: 4px 0 8px; animation: appear 0.2s ease-in-out; }
 .tip h2 { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; font: 600 14px/1.7 var(--sans); }
 .tip h2 span { color: var(--strong); }
+@keyframes fade-in { from { opacity: 0; } }
 @keyframes appear { from { opacity: 0; transform: translateY(-10px); } }
 
 /* Score breakdown */
@@ -103,18 +111,28 @@ button { border: 0; padding: 0; background: none; color: inherit; font: inherit;
 .factor .name { font-size: 14px; font-weight: 600; color: var(--ink); }
 .factor .name span { color: var(--strong); font-variant-numeric: tabular-nums; }
 .factor .measured > :first-child { color: var(--ink-secondary); }
-.factor .bar { display: block; height: 4px; border-radius: 99px; background: rgb(26 26 26 / 0.1); }
-.factor .bar i { display: block; height: 100%; border-radius: 99px; background: var(--strong); }
+.factor.faulted .name span, .fault b, .tip b { color: var(--deduction); }
+.fault { display: flex; align-items: baseline; gap: 8px; text-align: left; color: var(--ink-secondary); }
+.fault:hover span { text-decoration: underline; }
+.fault span { flex: 1; min-width: 0; }
+.fault time, .fault b { font-variant-numeric: tabular-nums; font-weight: 500; }
+.breakdown .total { display: flex; justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid rgb(26 26 26 / 0.15); font-size: 14px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.breakdown .total.final { padding: 12px 0 0; border-top: 1px solid rgb(26 26 26 / 0.15); border-bottom: 0; }
+.factor.pending .name span, .factor.pending .measured > :first-child { color: var(--ink-muted); }
 
-/* Progress and errors */
+/* Errors */
 .status { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; background: rgb(255 255 242 / 0.92); text-align: center; }
 .status strong { font-size: 18px; font-weight: 500; }
 .status p { max-width: 800px; color: var(--ink-muted); }
-.status .working { font-size: 16px; color: var(--ink); }
 .status .error { color: var(--ink-secondary); -webkit-user-select: text; cursor: text; }
 .status .warning { width: 36px; height: 36px; fill: #FF3B30; }
 .spinner { width: 32px; height: 32px; flex: none; border-radius: 50%; border: 3px solid rgb(26 26 26 / 0.15); border-top-color: var(--strong); animation: spin 0.9s linear infinite; }
+.spinner.small { width: 14px; height: 14px; border-width: 2px; }
 .spinner.mini { width: 12px; height: 12px; border-width: 2px; }
 @keyframes spin { to { transform: rotate(1turn); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .timeline .patch, .tip { animation: none; }
+  }
 
 [hidden] { display: none !important; }

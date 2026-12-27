@@ -33,10 +33,15 @@ class Processing {
       return;
     }
 
-    this.library.update(id, { status: 'transcribing', errorMessage: undefined });
+    // Anything left from an interrupted run is measured again.
+    this.library.update(id, {
+      status: 'transcribing', errorMessage: undefined, transcript: '', segments: [],
+      speechMetrics: undefined, visualMetrics: undefined, analysis: undefined,
+    });
     const job = helper.run(['process', videoPath], (type, value) => {
       if (this.quitting) return;
       switch (type) {
+        case 'preview': this.library.preview(id, value); break;
         case 'transcription': this.library.update(id, value); break;
         case 'analysis': this.library.update(id, { analysis: value, status: 'ready' }); break;
         case 'error': fail(value); break;

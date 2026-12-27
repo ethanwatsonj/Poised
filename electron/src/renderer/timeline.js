@@ -8,16 +8,12 @@ export const themeLabel = (category) => themes[category] ?? 'Delivery';
 
 /** The waveform with feedback patches. Click or drag to seek; clicking a patch jumps to its start. */
 export class Timeline {
-  constructor({ id, segments, notes, onSeek }) {
+  constructor({ id, onSeek }) {
     this.duration = 1;
-    this.chunks = notes.flatMap((note) => {
-      const segment = segments.find((candidate) => candidate.index === note.segmentIndex);
-      return segment ? [{ note, segment, element: el('div', { className: 'patch', title: themeLabel(note.category) }) }] : [];
-    });
+    this.chunks = [];
     this.bars = Array.from({ length: barCount }, () => el('i', { style: { height: '4px' } }));
     this.playhead = el('div', { className: 'playhead' });
     this.element = el('div', { className: 'timeline' },
-      ...this.chunks.map((chunk) => chunk.element),
       el('div', { className: 'bars' }, ...this.bars),
       this.playhead);
 
@@ -44,6 +40,18 @@ export class Timeline {
         this.bars[index].style.height = `${Math.max(4, level * (height - 10))}px`;
       });
     });
+  }
+
+  /** Adds patches for notes that aren't shown yet. */
+  setNotes(notes, segments) {
+    for (const note of notes) {
+      const segment = segments.find(({ index }) => index === note.segmentIndex);
+      if (!segment || this.chunks.some((chunk) => chunk.note.id === note.id)) continue;
+      const element = el('div', { className: 'patch', title: themeLabel(note.category) });
+      this.chunks.push({ note, segment, element });
+      this.element.prepend(element);
+    }
+    this.setDuration(this.duration);
   }
 
   setDuration(duration) {

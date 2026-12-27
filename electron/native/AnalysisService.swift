@@ -15,9 +15,6 @@ import AVFoundation
 
 @Generable(description: "Speaking and presentation feedback analysis")
 struct GeneratedAnalysis {
-    @Guide(description: "Overall presentation score", .range(1...10))
-    var overallScore: Int
-
     @Guide(description: "A 1-2 sentence summary of the presentation quality")
     var summary: String
 
@@ -39,6 +36,9 @@ struct GeneratedNote {
     var detail: String
 
     var type: NoteType
+
+    @Guide(description: "How much the issue hurts the speech. Use small for strengths")
+    var severity: NoteSeverity
 }
 
 @Generable
@@ -54,6 +54,13 @@ enum NoteCategory: String {
 enum NoteType: String {
     case strength
     case improvement
+}
+
+@Generable
+enum NoteSeverity: String {
+    case small
+    case medium
+    case large
 }
 
 // MARK: - Transcribed Word
@@ -79,7 +86,11 @@ actor AnalysisService {
 
     // MARK: Transcription
 
-    func transcribe(videoURL: URL) async throws -> (String, [TranscriptSegment], [TranscribedWord]) {
+    /// `onProgress` receives the words so far each time another phrase is recognized.
+    func transcribe(
+        videoURL: URL,
+        onProgress: (@MainActor (String, [TranscriptSegment], SpeechMetrics) -> Void)? = nil
+    ) async throws -> (String, [TranscriptSegment], [TranscribedWord]) {
         guard SpeechTranscriber.isAvailable else {
             throw AnalysisError.speechNotAvailable
         }
@@ -103,7 +114,7 @@ actor AnalysisService {
         defer { try? FileManager.default.removeItem(at: audioURL) }
 
         let analyzer = SpeechAnalyzer(modules: [transcriber])
-        async let transcribedWords = collectWords(from: transcriber)
+        async let transcribedWords = collectWords(from: transcriber, onProgress: onProgress)
 
         if let lastSample = try await analyzer.analyzeSequence(from: AVAudioFile(forReading: audioURL)) {
             try await analyzer.finalizeAndFinish(through: lastSample)
@@ -116,7 +127,10 @@ actor AnalysisService {
         return (transcript, buildSegments(from: words), words)
     }
 
-    private func collectWords(from transcriber: SpeechTranscriber) async throws -> [TranscribedWord] {
+    private func collectWords(
+        from transcriber: SpeechTranscriber,
+        onProgress: (@MainActor (String, [TranscriptSegment], SpeechMetrics) -> Void)?
+    ) async throws -> [TranscribedWord] {
         var words: [TranscribedWord] = []
         for try await result in transcriber.results {
             for run in result.text.runs {
@@ -129,6 +143,11 @@ actor AnalysisService {
                     timestamp: range.start.seconds,
                     duration: range.duration.seconds
                 ))
+            }
+            if let onProgress, !words.isEmpty {
+                let segments = buildSegments(from: words)
+                let metrics = computeSpeechMetrics(wordSegments: words, segments: segments)
+                await onProgress(words.map(\.substring).joined(separator: " "), segments, metrics)
             }
         }
         return words
@@ -251,7 +270,14 @@ actor AnalysisService {
 
     // MARK: Visual Metrics (Vision-based)
 
-    func analyzeVideo(url: URL, segments: [TranscriptSegment]) async throws -> VisualMetrics {
+    private typealias FrameResult = (time: TimeInterval, yaw: Double?, faceDetected: Bool, postureScore: Double)
+
+    /// `onProgress` receives the measurements so far after each sampled frame.
+    func analyzeVideo(
+        url: URL,
+        segments: [TranscriptSegment],
+        onProgress: (@MainActor (VisualMetrics) -> Void)? = nil
+    ) async throws -> VisualMetrics {
         let asset = AVAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -271,7 +297,7 @@ actor AnalysisService {
             t += sampleInterval
         }
 
-        var frameResults: [(time: TimeInterval, yaw: Double?, faceDetected: Bool, postureScore: Double)] = []
+        var frameResults: [FrameResult] = []
 
         for sampleTime in sampleTimes {
             let cmTime = CMTime(seconds: sampleTime, preferredTimescale: 600)
@@ -279,8 +305,15 @@ actor AnalysisService {
 
             let result = analyzeFrame(cgImage)
             frameResults.append((time: sampleTime, yaw: result.yaw, faceDetected: result.faceDetected, postureScore: result.postureScore))
+            if let onProgress {
+                await onProgress(visualMetrics(from: frameResults, segments: segments))
+            }
         }
 
+        return visualMetrics(from: frameResults, segments: segments)
+    }
+
+    private func visualMetrics(from frameResults: [FrameResult], segments: [TranscriptSegment]) -> VisualMetrics {
         let facesDetected = frameResults.filter { $0.faceDetected }
         let eyeContactFrames = facesDetected.filter { frame in
             guard let yaw = frame.yaw else { return false }
@@ -402,10 +435,12 @@ actor AnalysisService {
 
     // MARK: AI Analysis (enhanced with metrics)
 
+    /// `onProgress` receives the summary as it is written, then each finished note.
     func analyze(
         segments: [TranscriptSegment],
         speechMetrics: SpeechMetrics? = nil,
-        visualMetrics: VisualMetrics? = nil
+        visualMetrics: VisualMetrics? = nil,
+        onProgress: (@MainActor (PresentationAnalysis) -> Void)? = nil
     ) async throws -> PresentationAnalysis {
         let model = SystemLanguageModel.default
         guard model.availability == .available else {
@@ -470,32 +505,53 @@ actor AnalysisService {
             Provide at most one feedback note per segment — only include notes for segments that need feedback. \
             For each note, specify the segment number it refers to. \
             For each note, write 2-3 sentences: explain what you observed, why it matters, and give a concrete suggestion. \
+            Judge each issue like a gymnastics judge taking deductions: \
+            small for a slight slip most listeners would miss, \
+            medium for a clear problem listeners would notice, \
+            large for a serious problem that loses the listener. \
             Be encouraging but honest.
             """)
 
         let prompt = "Analyze this timed speech transcript and provide feedback referencing segment numbers:\n\n\(numberedTranscript)\(metricsContext)"
 
-        let response = try await session.respond(
-            to: prompt,
-            generating: GeneratedAnalysis.self
-        )
-
-        let generated = response.content
+        let stream = session.streamResponse(to: prompt, generating: GeneratedAnalysis.self)
         let maxIndex = segments.count - 1
         var seenSegments = Set<Int>()
-        let feedbackNotes = generated.notes.compactMap { note -> FeedbackNote? in
+        var readCount = 0
+        var feedbackNotes: [FeedbackNote] = []
+
+        func add(_ note: GeneratedNote) {
             let segmentIndex = min(max(note.segmentNumber, 0), maxIndex)
-            guard seenSegments.insert(segmentIndex).inserted else { return nil }
-            return FeedbackNote(
+            guard seenSegments.insert(segmentIndex).inserted else { return }
+            feedbackNotes.append(FeedbackNote(
                 segmentIndex: segmentIndex,
                 category: note.category.rawValue,
                 title: note.title,
                 detail: note.detail,
-                type: note.type == .strength ? .strength : .improvement
-            )
+                type: note.type == .strength ? .strength : .improvement,
+                severity: note.severity.rawValue
+            ))
         }
+
+        if let onProgress {
+            for try await snapshot in stream {
+                guard let summary = snapshot.content.summary else { continue }
+                // Every note but the newest is complete.
+                for note in (snapshot.content.notes ?? []).dropLast().dropFirst(readCount) {
+                    readCount += 1
+                    if let segmentNumber = note.segmentNumber, let category = note.category,
+                       let title = note.title, let detail = note.detail, let type = note.type,
+                       let severity = note.severity {
+                        add(GeneratedNote(segmentNumber: segmentNumber, category: category, title: title, detail: detail, type: type, severity: severity))
+                    }
+                }
+                await onProgress(PresentationAnalysis(summary: summary, feedbackNotes: feedbackNotes))
+            }
+        }
+
+        let generated = try await stream.collect().content
+        generated.notes.dropFirst(readCount).forEach(add)
         return PresentationAnalysis(
-            overallScore: generated.overallScore,
             summary: generated.summary,
             feedbackNotes: feedbackNotes
         )

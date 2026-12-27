@@ -3,6 +3,7 @@
 //
 //  Runs the app's Apple-only work (speech, Vision, on-device AI, audio) for the Electron app.
 //  Prints one JSON object per line: {"type": ..., "value": ...}.
+//  "preview" lines hold unfinished results, to show while the rest is worked out.
 //
 //  Usage: versed-helper process <video>
 //         versed-helper waveform <video> <bar count>
@@ -28,39 +29,62 @@ func emit<Value: Encodable>(_ type: String, _ value: Value) {
     FileHandle.standardOutput.write(line)
 }
 
+struct Preview: Encodable {
+    var transcript: String?
+    var segments: [TranscriptSegment]?
+    var speechMetrics: SpeechMetrics?
+    var visualMetrics: VisualMetrics?
+    var analysis: PresentationAnalysis?
+}
+
+var lastPreview = ContinuousClock.now - .seconds(1)
+
+/// Limited to 10 a second. Skipping some is fine, since each one replaces the last.
+func emitPreview(_ preview: Preview) {
+    guard .now - lastPreview >= .milliseconds(100) else { return }
+    lastPreview = .now
+    emit("preview", preview)
+}
+
 func fail(_ message: String) -> Never {
     emit("error", message)
     exit(1)
 }
 
-/// The same steps, order and messages as the Swift app's processPresentation.
+/// Transcribes and analyzes one video, reporting each step as it goes.
 func process(_ url: URL) async {
     let service = AnalysisService.shared
     let transcript: String
     let segments: [TranscriptSegment]
     let words: [TranscribedWord]
     do {
-        (transcript, segments, words) = try await service.transcribe(videoURL: url)
+        (transcript, segments, words) = try await service.transcribe(videoURL: url) {
+            emitPreview(Preview(transcript: $0, segments: $1, speechMetrics: $2))
+        }
     } catch {
         fail("Transcription failed: \(error.localizedDescription)")
     }
     guard !transcript.isEmpty else { fail("No speech detected in this video.") }
     emit("transcription", Transcription(transcript: transcript, segments: segments))
+    let speech = await service.computeSpeechMetrics(wordSegments: words, segments: segments)
+    emit("speechMetrics", speech)
 
     if let title = try? await service.generateTitle(from: transcript) {
         emit("title", title)
     }
     emit("status", "analyzing")
 
-    let speech = await service.computeSpeechMetrics(wordSegments: words, segments: segments)
-    emit("speechMetrics", speech)
-
     // Visual analysis is optional: the feedback still works without it.
-    let visual = try? await service.analyzeVideo(url: url, segments: segments)
+    let visual = try? await service.analyzeVideo(url: url, segments: segments) {
+        emitPreview(Preview(visualMetrics: $0))
+    }
     if let visual { emit("visualMetrics", visual) }
 
     do {
-        emit("analysis", try await service.analyze(segments: segments, speechMetrics: speech, visualMetrics: visual))
+        let analysis = try await service.analyze(segments: segments, speechMetrics: speech, visualMetrics: visual) {
+            emitPreview(Preview(analysis: $0))
+        }
+        emit("analysis", analysis)
     } catch {
         fail("Analysis failed: \(error.localizedDescription)")
     }

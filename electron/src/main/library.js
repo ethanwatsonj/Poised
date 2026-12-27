@@ -10,6 +10,8 @@ class Library {
     this.onChange = onChange;
     fs.mkdirSync(this.videosDirectory, { recursive: true });
     this.items = this.#read();
+    /** Unfinished results by item, shown but never saved. */
+    this.previews = new Map();
   }
 
   #read() {
@@ -33,7 +35,9 @@ class Library {
 
   /** Newest first. */
   list() {
-    return [...this.items].sort((a, b) => b.dateCreated - a.dateCreated);
+    return this.items
+      .map((item) => ({ ...item, preview: this.previews.get(item.id) }))
+      .sort((a, b) => b.dateCreated - a.dateCreated);
   }
 
   get(id) {
@@ -68,13 +72,24 @@ class Library {
     const item = this.get(id);
     if (!item) return;
     Object.assign(item, changes);
+    // A finished result replaces its preview.
+    const preview = this.previews.get(id);
+    for (const key of Object.keys(changes)) delete preview?.[key];
+    if (['ready', 'failed'].includes(item.status)) this.previews.delete(id);
     this.#save();
+  }
+
+  preview(id, results) {
+    if (!this.get(id)) return;
+    this.previews.set(id, { ...this.previews.get(id), ...results });
+    this.onChange(this.list());
   }
 
   remove(id) {
     const item = this.get(id);
     if (!item) return;
     this.items = this.items.filter((other) => other !== item);
+    this.previews.delete(id);
     fs.rmSync(this.videoPath(item), { force: true });
     fs.rmSync(this.playbackPath(item), { force: true });
     this.#save();
