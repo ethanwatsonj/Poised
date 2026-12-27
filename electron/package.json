@@ -1,0 +1,37 @@
+{
+  "name": "well-versed",
+  "productName": "Well Versed",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Feedback on how you speak",
+  "main": "src/main/main.js",
+  "scripts": {
+    "helper": "scripts/build-helper.sh",
+    "start": "npm run helper && electron . --dev",
+    "test": "electron test/e2e.js",
+    "build": "npm run helper && scripts/build-icon.sh && electron-builder --mac dir"
+  },
+  "build": {
+    "appId": "ewew.design.well-versed",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "native/build/versed-helper",
+        "to": "versed-helper"
+      }
+    ],
+    "mac": {
+      "target": "dir",
+      "category": "public.app-category.productivity",
+      "icon": "native/build/icon.icns",
+      "minimumSystemVersion": "26.4"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}
