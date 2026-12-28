@@ -166,6 +166,9 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(() => {
     nativeTheme.themeSource = 'light';
+    // The built app has its own icon; in development the Dock would show Electron's. macOS doesn't
+    // round icons set this way, so dock.png already has the rounded shape and margin.
+    if (isDevelopment) app.dock.setIcon(path.join(__dirname, '../../native/icon/dock.png'));
     library = new Library(app.getPath('userData'), (items) => broadcast('library', items));
     processing = new Processing(library);
     handleRequests(library);
